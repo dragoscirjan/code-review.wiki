@@ -16,6 +16,8 @@ The first implementation targets GitHub. It must run on a self-hosted macOS runn
 - Produce concise pull request summaries and actionable findings.
 - Let users select Pi or OpenCode as the review backend.
 - Run with free local models or models available through OpenRouter.
+- Manage Ollama, LM Studio, and llama.cpp through runtime adapters.
+- Start model servers, load models, configure the review backend, and clean up resources owned by the action.
 - Let a workflow supply a custom review prompt through action inputs.
 - Support GitHub authentication with a personal access token or GitHub App installation token.
 - Keep human comments and automated comments distinguishable when the selected identity permits it.
@@ -31,6 +33,8 @@ The first implementation targets GitHub. It must run on a self-hosted macOS runn
 - A web dashboard, billing, organization administration, or long-term analytics.
 - Full conversational interaction on every review comment.
 - Guaranteed Forgejo or Gitea compatibility before their adapters pass integration tests.
+- Installing model runtime applications or system packages.
+- Downloading a model unless the workflow explicitly enables downloads.
 
 ## Users
 
@@ -45,7 +49,7 @@ The first implementation targets GitHub. It must run on a self-hosted macOS runn
 
 - `FR-001`: The main product must be a GitHub Action with an `action.yml` entry point.
 - `FR-002`: The action must run without an interactive terminal.
-- `FR-003`: Action inputs must select the review backend, model, custom prompt, authentication mode, and publication policy.
+- `FR-003`: Action inputs must select the review backend, model runtime, model, custom prompt, authentication mode, lifecycle policy, and publication policy.
 - `FR-004`: The action must accept pull request context from the GitHub event payload or explicit inputs used for tests and diagnostics.
 - `FR-005`: The context must include repository identity, pull request number, base revision, head revision, and forge URL.
 - `FR-006`: Re-running the same head revision must not create duplicate managed summaries or duplicate inline findings.
@@ -116,18 +120,34 @@ The first implementation targets GitHub. It must run on a self-hosted macOS runn
 ### Configuration and operation
 
 - `FR-070`: Configuration must load from defaults, a repository file, action inputs, environment variables, and explicit diagnostic command-line options with documented precedence.
-- `FR-071`: The action must document every input in `action.yml`, including `backend`, `model`, `prompt`, authentication inputs, and publication controls.
+- `FR-071`: The action must document every input in `action.yml`, including `backend`, `model-runtime`, `model`, `model-path`, `model-base-url`, `runtime-lifecycle`, `prompt`, authentication inputs, and publication controls.
 - `FR-072`: Secrets must be accepted only through secret inputs or protected files, never through committed repository configuration or the custom prompt.
-- `FR-073`: Logs must identify the run, repository, pull request, head revision, selected backend and model, reviewed file count, and publication result.
+- `FR-073`: Logs must identify the run, repository, pull request, head revision, selected backend, runtime and model, reviewed file count, and publication result.
 - `FR-074`: Logs must redact credentials and avoid dumping complete prompts or source by default.
 - `FR-075`: The action must fail for configuration, authentication, review, validation, or publication errors.
 - `FR-076`: Review policy must define whether findings fail the action independently from operational failure.
 
+### Model runtime lifecycle
+
+- `FR-077`: The action must support `ollama`, `lmstudio`, `llamacpp`, `openrouter`, and `external` model runtimes.
+- `FR-078`: Model runtimes must implement one lifecycle contract for detection, startup, readiness, model loading, backend connection settings, model unloading, and shutdown.
+- `FR-079`: The `external` and `openrouter` runtimes must validate connectivity without starting or stopping a local process.
+- `FR-080`: Runtime inputs must include the runtime name, base URL, host, port, model identifier, optional model path, lifecycle policy, readiness timeout, and download policy.
+- `FR-081`: Lifecycle policy must support `external`, `auto`, and `managed`. `external` requires an existing server. `auto` reuses a healthy server or starts one. `managed` starts a new server and fails if the configured address is already occupied.
+- `FR-082`: The action must wait for the runtime's documented readiness signal before loading a model or starting a review.
+- `FR-083`: The action must load the requested model and return a stable model identifier and OpenAI-compatible endpoint to the selected review backend.
+- `FR-084`: The action must configure Pi or OpenCode from the runtime result without modifying the runner user's persistent Pi or OpenCode configuration.
+- `FR-085`: Model downloads must be disabled by default and require an explicit workflow input.
+- `FR-086`: The action must record whether it started the server and whether it loaded the model.
+- `FR-087`: Cleanup must unload only a model loaded by the action and stop only a server started by the action.
+- `FR-088`: Cleanup must run after success, failure, or cancellation when the action runtime permits it.
+- `FR-089`: Runtime processes must use trusted executable paths and argument arrays. Pull request content must not supply executable paths, model paths, ports, or process arguments.
+
 ### Incremental reviews
 
-- `FR-080`: A later release may review only changes since the last successfully reviewed head revision.
-- `FR-081`: Incremental review may use metadata in the managed summary instead of a database.
-- `FR-082`: If the stored revision is not an ancestor of the current head, the tool must fall back to the full pull request diff.
+- `FR-090`: A later release may review only changes since the last successfully reviewed head revision.
+- `FR-091`: Incremental review may use metadata in the managed summary instead of a database.
+- `FR-092`: If the stored revision is not an ancestor of the current head, the tool must fall back to the full pull request diff.
 
 ## Non-functional requirements
 
@@ -139,6 +159,9 @@ The first implementation targets GitHub. It must run on a self-hosted macOS runn
 - `NFR-004`: Keep credentials outside the checkout and model context.
 - `NFR-005`: A persistent self-hosted runner must use a dedicated operating-system account and clean its workspace between jobs.
 - `NFR-006`: Public fork pull requests require an isolation design and explicit opt-in before they may run on a persistent self-hosted runner.
+- `NFR-007`: Action-managed model servers must bind to loopback by default.
+- `NFR-008`: Runtime commands and model paths must come from trusted workflow or runner configuration, not pull request content.
+- `NFR-009`: The action must not terminate, unload, or reconfigure a server or model it does not own.
 
 ### Reliability
 
@@ -146,6 +169,8 @@ The first implementation targets GitHub. It must run on a self-hosted macOS runn
 - `NFR-011`: Network calls must use bounded timeouts and retries for transient failures.
 - `NFR-012`: The publisher must respect forge rate limits and secondary throttling responses.
 - `NFR-013`: A failed run must not remove a previously valid review unless the configured policy explicitly requests replacement.
+- `NFR-014`: Runtime startup, readiness, model loading, review, unload, and shutdown must use separate timeouts and clear error messages.
+- `NFR-015`: Cleanup failure must not hide the original review failure.
 
 ### Performance and cost
 
@@ -162,8 +187,9 @@ The first implementation targets GitHub. It must run on a self-hosted macOS runn
 ### Maintainability
 
 - `NFR-040`: Domain behavior must be testable without a live forge or live model.
-- `NFR-041`: Forge adapters and credential providers must have contract tests.
+- `NFR-041`: Forge adapters, credential providers, review backends, and model-runtime adapters must have contract tests.
 - `NFR-042`: Schemas and hidden comment markers must carry explicit versions.
+- `NFR-043`: Adding a model tool must require a new runtime adapter, not conditionals spread through the action and backend code.
 
 ## First release acceptance criteria
 
@@ -171,16 +197,19 @@ The first release is usable when all of the following are true:
 
 1. A pull request workflow invokes the published GitHub Action on a self-hosted runner.
 2. Action inputs select Pi or OpenCode and a free local or OpenRouter model.
-3. The `prompt` input changes review guidance without replacing fixed security and output rules.
-4. The action reviews a bounded diff without write or unrestricted shell permissions.
-5. The action publishes one managed summary and updates it on a repeated run.
-6. The action supports a personal access token and a GitHub App installation.
-7. The action proves the publishing identity before updating managed comments.
-8. The action rejects findings outside changed lines.
-9. The action publishes no more than the configured comment limit.
-10. Automated tests prove that credentials do not enter prompts or logs, except for the model key required by the selected backend.
-11. The action never executes code from the pull request.
-12. Operational failures fail the action and leave a useful job log.
+3. Ollama, LM Studio, and llama.cpp adapters can start a server, detect readiness, and load a model.
+4. The action configures Pi or OpenCode with the selected runtime endpoint and model identifier.
+5. The action unloads and stops only resources it started or loaded.
+6. The `prompt` input changes review guidance without replacing fixed security and output rules.
+7. The action reviews a bounded diff without write or unrestricted shell permissions.
+8. The action publishes one managed summary and updates it on a repeated run.
+9. The action supports a personal access token and a GitHub App installation.
+10. The action proves the publishing identity before updating managed comments.
+11. The action rejects findings outside changed lines.
+12. The action publishes no more than the configured comment limit.
+13. Automated tests prove that credentials do not enter prompts or logs. Model credentials reach only the runtime or backend component that makes the model request.
+14. The action never executes code from the pull request.
+15. Operational failures fail the action and leave a useful job log.
 
 ## Delivery stages
 
@@ -190,6 +219,8 @@ The first release is usable when all of the following are true:
 - GitHub event parsing.
 - Personal access token authentication.
 - Pi and OpenCode backend selection.
+- Ollama, LM Studio, llama.cpp, external endpoint, and OpenRouter runtime selection.
+- Runtime startup, readiness, model loading, backend configuration, and owned-resource cleanup.
 - Free local and OpenRouter model selection.
 - Custom `prompt` input.
 - Diff collection and filtering.
@@ -215,7 +246,10 @@ The first release is usable when all of the following are true:
 
 - The initial package manager, task runner, formatter, and test framework.
 - The default Pi or OpenCode backend and model used in examples.
-- The exact GitHub Action input names beyond `backend`, `model`, and `prompt`.
+- The exact GitHub Action input names beyond `backend`, `model-runtime`, `model`, and `prompt`.
+- Whether model downloads are supported in the first release or only preinstalled models are allowed.
+- Whether llama.cpp first uses one-model-per-process mode or router mode.
+- Default runtime ports, readiness timeouts, load timeouts, and cleanup timeouts.
 - Whether Forgejo and Gitea can run the same JavaScript action package or need separate wrappers.
 - Default file, diff, context, and comment limits.
 - Whether summary-only reviews should pass or fail when the model returns no valid findings.
