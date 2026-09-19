@@ -1,4 +1,4 @@
-# Requirements
+# Code review action tool
 
 ## Status
 
@@ -6,19 +6,22 @@ Draft. This page defines the product requirements for the first usable release a
 
 ## Product summary
 
-`code-review` reviews pull requests with Pi. It runs in a CI job, reads a bounded set of repository data, asks a configured model for a review, validates the response, and publishes a managed review to the source forge.
+`code-review` is a GitHub Action that reviews pull requests. It reads a bounded set of repository data, runs Pi or OpenCode with a configured model, validates the response, and publishes a managed review.
 
-The first implementation targets GitHub and a self-hosted macOS runner that can reach a local model. The design must allow later Forgejo and Gitea adapters without changing review policy.
+The first implementation targets GitHub. It must run on a self-hosted macOS runner with a free local model or use a model available through OpenRouter. Forgejo and Gitea support may reuse the action when their runners are compatible. Otherwise, each forge may have a thin action wrapper backed by the same review core.
 
 ## Goals
 
+- Distribute the reviewer as a GitHub Action.
 - Produce concise pull request summaries and actionable findings.
-- Run with models available through Pi, including a local model on a self-hosted runner.
+- Let users select Pi or OpenCode as the review backend.
+- Run with free local models or models available through OpenRouter.
+- Let a workflow supply a custom review prompt through action inputs.
 - Support GitHub authentication with a personal access token or GitHub App installation token.
 - Keep human comments and automated comments distinguishable when the selected identity permits it.
 - Prevent model output from creating comments on unrelated files or lines.
 - Keep repository code, model access, authentication, and publication responsibilities separate.
-- Add Forgejo and Gitea support through adapters after GitHub behavior is stable.
+- Support Forgejo and Gitea through reusable adapters and, when needed, forge-specific action wrappers.
 
 ## Non-goals for the first release
 
@@ -38,12 +41,14 @@ The first implementation targets GitHub and a self-hosted macOS runner that can 
 
 ## Functional requirements
 
-### Review invocation
+### Action invocation
 
-- `FR-001`: The tool must run from a CI job without an interactive terminal.
-- `FR-002`: The tool must accept pull request context from a forge event payload or explicit command-line inputs.
-- `FR-003`: The context must include repository identity, pull request number, base revision, head revision, and forge URL.
-- `FR-004`: Re-running the same head revision must not create duplicate managed summaries or duplicate inline findings.
+- `FR-001`: The main product must be a GitHub Action with an `action.yml` entry point.
+- `FR-002`: The action must run without an interactive terminal.
+- `FR-003`: Action inputs must select the review backend, model, custom prompt, authentication mode, and publication policy.
+- `FR-004`: The action must accept pull request context from the GitHub event payload or explicit inputs used for tests and diagnostics.
+- `FR-005`: The context must include repository identity, pull request number, base revision, head revision, and forge URL.
+- `FR-006`: Re-running the same head revision must not create duplicate managed summaries or duplicate inline findings.
 
 ### Change collection
 
@@ -53,15 +58,18 @@ The first implementation targets GitHub and a self-hosted macOS runner that can 
 - `FR-013`: Configuration must control file exclusions, maximum file size, maximum diff size, and reviewable file count.
 - `FR-014`: The tool must report skipped files and the reason each file was skipped.
 
-### Pi review
+### Review backend and prompt
 
-- `FR-020`: The production implementation must use the Pi SDK.
-- `FR-021`: The Pi session must receive only read-only repository tools.
-- `FR-022`: The review prompt must treat repository content and pull request text as untrusted data, not instructions.
-- `FR-023`: Pi must return a versioned result containing a summary and zero or more findings.
-- `FR-024`: Each finding must include a stable local identifier, path, line, severity, category, title, explanation, and recommendation.
-- `FR-025`: The tool must support any model configured through Pi that satisfies the required response contract.
-- `FR-026`: Repository configuration must control whether source code may be sent to a remote model provider.
+- `FR-020`: The action must support `pi` and `opencode` review backends.
+- `FR-021`: The Pi implementation must use the Pi SDK. The OpenCode implementation must use a supported non-interactive OpenCode interface.
+- `FR-022`: Each backend must receive only read-only repository tools and permissions.
+- `FR-023`: The built-in prompt must treat repository content and pull request text as untrusted data, not instructions.
+- `FR-024`: The action must accept a multiline custom review prompt through the `prompt` action input.
+- `FR-025`: The custom prompt must extend the built-in prompt. It must not replace fixed security rules, permission limits, or the result schema.
+- `FR-026`: The selected backend must return a versioned result containing a summary and zero or more findings.
+- `FR-027`: Each finding must include a stable local identifier, path, line, severity, category, title, explanation, and recommendation.
+- `FR-028`: The action must accept a model identifier supported by the selected backend, including free local models and models available through OpenRouter.
+- `FR-029`: Repository configuration must control whether source code may be sent to a remote model provider.
 
 ### Finding validation
 
@@ -93,25 +101,27 @@ The first implementation targets GitHub and a self-hosted macOS runner that can 
 - `FR-055`: The GitHub App provider must create and refresh short-lived installation tokens.
 - `FR-056`: GitHub App comments must publish as the app bot identity.
 - `FR-057`: The tool must verify the authenticated actor against configured or discovered identity before reconciling existing comments.
-- `FR-058`: The Pi session must never receive a personal access token, App private key, installation token, or credential-bearing environment value.
+- `FR-058`: The selected review backend must never receive a personal access token, App private key, or installation token. It may receive only the model-provider credential needed for the selected model. No credential may enter the prompt or model context.
 
 ### Forge adapters
 
-- `FR-060`: Review policy and model integration must not import forge-specific SDK types.
+- `FR-060`: Review policy and backend integration must not import forge-specific SDK types.
 - `FR-061`: A forge adapter must read pull request context, list or retrieve changes, inspect managed comments, publish the summary, and publish inline comments.
 - `FR-062`: A credential provider must be independent from review policy and publication policy.
-- `FR-063`: GitHub is the first required adapter.
-- `FR-064`: Forgejo and Gitea adapters may use dedicated bot-account tokens until those platforms provide an app identity with equivalent behavior.
-- `FR-065`: The tool must not label Forgejo or Gitea support as complete until event parsing, authentication, summary publication, and inline comment publication pass integration tests.
+- `FR-063`: The GitHub Action and GitHub adapter are the first required distribution.
+- `FR-064`: Forgejo and Gitea support must reuse the shared review core. Each forge may run the existing action when compatible or provide a thin action wrapper around its adapter.
+- `FR-065`: Forgejo and Gitea adapters may use dedicated bot-account tokens until those platforms provide an app identity with equivalent behavior.
+- `FR-066`: The project must not label Forgejo or Gitea support as complete until event parsing, authentication, summary publication, and inline comment publication pass integration tests on that forge.
 
 ### Configuration and operation
 
-- `FR-070`: Configuration must load from a repository file, environment variables, and explicit command-line options with documented precedence.
-- `FR-071`: Secrets must be accepted only through secret inputs or protected files, never through committed repository configuration.
-- `FR-072`: Logs must identify the run, repository, pull request, head revision, selected model, reviewed file count, and publication result.
-- `FR-073`: Logs must redact credentials and avoid dumping complete prompts or source by default.
-- `FR-074`: The process must return a non-zero exit code for configuration, authentication, review, validation, or publication failure.
-- `FR-075`: Review policy must define whether findings fail the CI job independently from operational failure.
+- `FR-070`: Configuration must load from defaults, a repository file, action inputs, environment variables, and explicit diagnostic command-line options with documented precedence.
+- `FR-071`: The action must document every input in `action.yml`, including `backend`, `model`, `prompt`, authentication inputs, and publication controls.
+- `FR-072`: Secrets must be accepted only through secret inputs or protected files, never through committed repository configuration or the custom prompt.
+- `FR-073`: Logs must identify the run, repository, pull request, head revision, selected backend and model, reviewed file count, and publication result.
+- `FR-074`: Logs must redact credentials and avoid dumping complete prompts or source by default.
+- `FR-075`: The action must fail for configuration, authentication, review, validation, or publication errors.
+- `FR-076`: Review policy must define whether findings fail the action independently from operational failure.
 
 ### Incremental reviews
 
@@ -140,8 +150,8 @@ The first implementation targets GitHub and a self-hosted macOS runner that can 
 ### Performance and cost
 
 - `NFR-020`: File, diff, context, and finding limits must be configurable.
-- `NFR-021`: The tool must stop before invoking Pi when the request cannot fit configured limits and no reviewable subset remains.
-- `NFR-022`: Logs must report the amount of context submitted to Pi when the SDK exposes that value.
+- `NFR-021`: The action must stop before invoking the review backend when the request cannot fit configured limits and no reviewable subset remains.
+- `NFR-022`: Logs must report the amount of context submitted to the backend when that backend exposes the value.
 
 ### Privacy
 
@@ -159,25 +169,31 @@ The first implementation targets GitHub and a self-hosted macOS runner that can 
 
 The first release is usable when all of the following are true:
 
-1. A GitHub pull request workflow runs the tool on a self-hosted runner.
-2. The tool reviews a bounded diff through Pi without write or shell tools.
-3. The tool publishes one managed summary and updates it on a repeated run.
-4. The tool supports a personal access token and a GitHub App installation.
-5. The tool proves the publishing identity before updating managed comments.
-6. The tool rejects findings outside changed lines.
-7. The tool publishes no more than the configured comment limit.
-8. Automated tests prove that credentials do not enter Pi input or logs.
-9. The tool never executes code from the pull request.
-10. Operational failures return a non-zero exit code and leave a useful job log.
+1. A pull request workflow invokes the published GitHub Action on a self-hosted runner.
+2. Action inputs select Pi or OpenCode and a free local or OpenRouter model.
+3. The `prompt` input changes review guidance without replacing fixed security and output rules.
+4. The action reviews a bounded diff without write or unrestricted shell permissions.
+5. The action publishes one managed summary and updates it on a repeated run.
+6. The action supports a personal access token and a GitHub App installation.
+7. The action proves the publishing identity before updating managed comments.
+8. The action rejects findings outside changed lines.
+9. The action publishes no more than the configured comment limit.
+10. Automated tests prove that credentials do not enter prompts or logs, except for the model key required by the selected backend.
+11. The action never executes code from the pull request.
+12. Operational failures fail the action and leave a useful job log.
 
 ## Delivery stages
 
-### Stage 1: Summary review
+### Stage 1: GitHub Action summary review
 
+- GitHub Action metadata and input parsing.
 - GitHub event parsing.
 - Personal access token authentication.
+- Pi and OpenCode backend selection.
+- Free local and OpenRouter model selection.
+- Custom `prompt` input.
 - Diff collection and filtering.
-- Pi review with a structured result.
+- Structured review result.
 - One managed summary comment.
 
 ### Stage 2: Identity and inline findings
@@ -189,15 +205,18 @@ The first release is usable when all of the following are true:
 
 ### Stage 3: Additional forges and incremental review
 
-- Forgejo adapter.
-- Gitea adapter.
+- Forgejo and Gitea adapters.
+- Reuse of the GitHub Action where runner compatibility permits it.
+- Thin Forgejo or Gitea action wrappers where reuse is not practical.
 - Incremental review using the last reviewed revision.
 - Optional check-run publication.
 
 ## Open decisions
 
 - The initial package manager, task runner, formatter, and test framework.
-- The local inference server and default model used for development.
+- The default Pi or OpenCode backend and model used in examples.
+- The exact GitHub Action input names beyond `backend`, `model`, and `prompt`.
+- Whether Forgejo and Gitea can run the same JavaScript action package or need separate wrappers.
 - Default file, diff, context, and comment limits.
 - Whether summary-only reviews should pass or fail when the model returns no valid findings.
 - Whether the first release supports comments on deleted lines or limits inline findings to the new side of the diff.

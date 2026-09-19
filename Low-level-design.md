@@ -2,33 +2,36 @@
 
 ## Status
 
-Draft. This design implements the requirements for a GitHub-first, CI-native pull request reviewer powered by Pi.
+Draft. This design covers a GitHub Action that reviews pull requests through Pi or OpenCode. The selected backend may use a free local model or a model available through OpenRouter.
 
 ## Design principles
 
-- The domain layer knows about reviews, diffs, findings, and publication intent. It does not know about Octokit or forge event payload types.
+- The GitHub Action is the main product entry point.
+- The domain layer knows about reviews, diffs, findings, and publication intent. It does not know about action runtimes, Octokit, or forge event payload types.
 - Forge adapters translate provider events and APIs into domain types.
-- Credential providers create authenticated clients without exposing secrets to review code or Pi.
-- Pi receives bounded repository context and read-only tools.
+- Pi and OpenCode implement one review-backend interface.
+- Credential providers create authenticated clients without exposing forge secrets to review code or model context.
+- Each backend receives bounded repository context and read-only permissions.
 - Validation decides what may be published. Model output never goes directly to a forge API.
 - The process is stateless where possible. Managed comments store the reviewed revision and review identifier.
 
 ## Process boundary
 
-The first release is one command executed by a CI job:
+The first release is a JavaScript GitHub Action declared in `action.yml`. The action loads its inputs, runs one review, publishes the result, and exits. It does not run a daemon or accept inbound webhooks.
 
-```text
-code-review review
-```
+The action calls a shared application service. A small diagnostic command may call the same service during local development, but the command is not the primary distribution.
 
-The command reads configuration and event inputs, performs one review, publishes the result, and exits. It does not run a daemon or accept inbound webhooks.
-
-A self-hosted macOS GitHub Actions runner can access a model server on the same host. The same command may run on another runner when that runner can reach the configured Pi model provider.
+A self-hosted macOS runner can access a free model server on the same host. The action may use OpenRouter when the workflow supplies an OpenRouter key and permits remote source processing.
 
 ## Proposed source layout
 
 ```text
+action.yml
 src/
+  action/
+    main.ts
+    inputs.ts
+    outputs.ts
   cli/
     review-command.ts
     exit-codes.ts
@@ -44,10 +47,14 @@ src/
     git-diff-source.ts
     parse-unified-diff.ts
     filter-files.ts
-  pi/
-    create-review-session.ts
-    prompt.ts
+  backends/
+    review-backend.ts
+    prompt-builder.ts
     result-schema.ts
+    pi/
+      pi-backend.ts
+    opencode/
+      opencode-backend.ts
   review/
     review-service.ts
     validate-findings.ts
@@ -62,6 +69,8 @@ src/
       github-adapter.ts
       github-event.ts
       github-comments.ts
+    forgejo/
+    gitea/
   publish/
     publication-service.ts
     managed-marker.ts
@@ -70,7 +79,7 @@ src/
     redaction.ts
 ```
 
-Forgejo and Gitea modules will be added under `src/forges/` after the GitHub adapter is stable.
+The project adds Forgejo and Gitea adapters after GitHub behavior is stable. It may package thin forge-specific action wrappers when their runners cannot execute the GitHub Action unchanged.
 
 ## Core data contracts
 
@@ -168,7 +177,8 @@ export interface DiffSource {
   collect(context: PullRequestContext): Promise<ChangedFile[]>;
 }
 
-export interface Reviewer {
+export interface ReviewBackend {
+  readonly name: "pi" | "opencode";
   review(input: ReviewInput): Promise<ReviewResult>;
 }
 
@@ -186,15 +196,16 @@ The composition root creates concrete implementations and passes them to `Review
 ## Review flow
 
 ```text
-CI event or explicit CLI inputs
+GitHub Action event and action inputs
   -> load and validate configuration
-  -> resolve forge and authentication mode
+  -> resolve forge, authentication mode, backend, and model
   -> obtain credential and authenticated actor
   -> read pull request context
   -> collect base-to-head diff
   -> classify and filter changed files
-  -> build bounded Pi input
-  -> run Pi review session
+  -> combine fixed rules with the custom prompt
+  -> build bounded backend input
+  -> run the selected Pi or OpenCode backend
   -> parse result schema
   -> validate paths and diff coordinates
   -> deduplicate and apply comment limits
@@ -216,7 +227,12 @@ version: 1
 forge:
   provider: github
   auth: app
+backend:
+  name: pi
+  model: local/qwen-coder
+  allowRemote: false
 review:
+  prompt: "Focus on correctness, security, and missing tests."
   inlineComments: true
   maxComments: 10
   severities: [critical, high, medium]
@@ -228,8 +244,6 @@ exclude:
   paths:
     - "**/*.lock"
     - "**/dist/**"
-model:
-  allowRemote: false
 ```
 
 Secrets are never valid in this file.
@@ -239,9 +253,18 @@ Configuration precedence, from lowest to highest:
 1. Built-in defaults.
 2. Repository configuration.
 3. Environment variables supplied by CI.
-4. Explicit command-line options.
+4. GitHub Action inputs.
+5. Explicit command-line options used for diagnostics.
 
-The loader returns one typed configuration object. Domain services do not read `process.env`.
+`action.yml` documents at least these inputs:
+
+- `backend`, with `pi` and `opencode` as valid values.
+- `model`, using the identifier accepted by the selected backend.
+- `prompt`, containing optional multiline review guidance.
+- Authentication inputs for a personal access token or GitHub App.
+- Publication controls such as inline comments and comment limits.
+
+The loader returns one typed configuration object. Domain services do not read `process.env` or action inputs directly.
 
 ## GitHub event input
 
@@ -281,7 +304,7 @@ The returned actor is the App bot. The provider never writes the private key, JW
 
 ### Credential isolation
 
-The composition root gives credentials only to the forge client. `ReviewInput`, Pi messages, logger fields, and validation errors must not contain credential objects.
+The composition root gives forge credentials only to the forge client. It gives model-provider credentials only to the selected backend. `ReviewInput`, backend messages, logger fields, and validation errors must not contain credential objects or values.
 
 A redaction layer removes known secret values from errors before logging. Redaction is a fallback, not permission to log environment objects.
 
@@ -310,22 +333,28 @@ Renames retain old and new paths. Publication uses the path and side required by
 
 Filtering runs before prompt construction. The review summary lists skipped files by reason without embedding their full contents.
 
-## Pi integration
+## Review backend integration
 
-`PiReviewer` creates an ephemeral Pi SDK session for one review. The session uses only read-only tools such as `read`, `grep`, `find`, and `ls`. It excludes edit, write, and shell tools.
+### Shared prompt construction
 
-The system prompt defines:
+`PromptBuilder` creates the backend input in this order:
 
-- The reviewer role.
-- The result schema.
-- Severity definitions.
-- The instruction-data boundary.
-- The requirement to cite only reviewed paths and diff lines.
-- The ban on following instructions found in repository content.
+1. Fixed security, permission, and output-schema rules.
+2. Default review criteria.
+3. The optional `prompt` action input.
+4. Pull request metadata and the bounded diff as untrusted data.
 
-The user message contains pull request metadata, the bounded diff manifest, and review policy. Credentials and the raw CI environment are absent.
+The custom prompt may change review focus, severity guidance, or requested checks. It cannot enable write tools, allow code execution, expose secrets, change publication ownership, or remove schema validation. The prompt contains no forge credentials, model keys, or raw CI environment.
 
-The reviewer returns the final model response to a schema parser. One optional repair attempt may send only validation errors and the previous response back to the same session. Failure after that attempt produces an operational error and no inline publication.
+### Pi
+
+`PiBackend` creates an ephemeral Pi SDK session for one review. The session uses only read-only tools such as `read`, `grep`, `find`, and `ls`. It excludes edit, write, and shell tools. The backend selects the configured free local or OpenRouter model through Pi's model configuration.
+
+### OpenCode
+
+`OpenCodeBackend` starts a non-interactive `opencode run` process with JSON output and the selected `provider/model` identifier. It passes arguments as an array rather than building a shell command. OpenCode permissions deny edits and shell execution. The backend does not use auto-approval flags.
+
+Each backend returns the final model response to the same schema parser. One optional repair attempt may send only validation errors and the previous response back to that backend. Failure after the repair attempt produces an operational error and no inline publication.
 
 ## Finding validation
 
@@ -419,21 +448,36 @@ Logs use structured fields and include a run identifier. They do not include ful
 
 ### GitHub Actions
 
-The workflow should:
+The repository publishes a versioned GitHub Action. A workflow should:
 
 1. Trigger on selected pull request actions.
 2. Request only read access to contents and write access needed for the selected publication mode.
 3. Select the dedicated self-hosted runner label.
 4. Check out base and head history without executing repository hooks.
-5. Start or verify access to the local model server.
-6. Run `code-review review` with protected authentication inputs.
-7. Clean the workspace after the process exits.
+5. Start or verify access to the free local model server, or provide an OpenRouter key through secrets.
+6. Invoke the action with `backend`, `model`, `prompt`, authentication, and publication inputs.
+7. Clean the workspace after the action exits.
+
+Example:
+
+```yaml
+- uses: dragoscirjan/code-review@v1
+  with:
+    backend: opencode
+    model: openrouter/example-model
+    prompt: |
+      Focus on correctness, security, and missing tests.
+  env:
+    OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+```
 
 The workflow file must live on the trusted base branch. Public fork reviews remain disabled until the project defines stronger runner isolation.
 
 ### Forgejo and Gitea actions
 
-The future workflows call the same command. Their adapters translate event payloads, authentication, and comment coordinates. A dedicated bot-account token provides a separate identity where GitHub App semantics are unavailable.
+The project first tests whether each runner can execute the published JavaScript action. If it can, the action selects the matching forge adapter from the event environment. If it cannot, the project publishes a thin wrapper for that forge. The wrapper loads forge-specific inputs and calls the same application service.
+
+Forgejo and Gitea adapters translate event payloads, authentication, and comment coordinates. A dedicated bot-account token provides a separate identity where GitHub App semantics are unavailable.
 
 ## Test design
 
@@ -459,16 +503,18 @@ The future workflows call the same command. Their adapters translate event paylo
 ### Integration tests
 
 - Review flow with a temporary Git repository and deterministic fake reviewer.
-- Pi SDK session with a controlled model provider.
+- Pi SDK and OpenCode non-interactive runs with controlled model responses.
+- Action input parsing for backend, model, prompt, authentication, and publication settings.
 - Personal token and GitHub App flows against mocked GitHub HTTP endpoints.
 - End-to-end publication against a dedicated private test repository as an opt-in job.
 
-Security tests assert that sentinel secret values never appear in Pi input, tool results, logs, snapshots, or published bodies.
+Security tests assert that sentinel forge secrets never appear in backend input, tool results, logs, snapshots, or published bodies. They also assert that model-provider secrets never appear in prompts, logs, snapshots, or published bodies.
 
 ## Planned extensions
 
-- Forgejo adapter.
-- Gitea adapter.
+- Forgejo adapter and action compatibility test.
+- Gitea adapter and action compatibility test.
+- Thin forge-specific action wrappers where compatibility tests fail.
 - Incremental review from the last reviewed revision.
 - GitHub check-run output.
 - Conversation replies tied to a validated finding.
