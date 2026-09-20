@@ -10,6 +10,8 @@ This document changes the code-context collection described in [[Low-level desig
 
 V1 sends a bounded pull request diff to Pi or OpenCode. V2 may also build a code index for the exact base revision. The model receives bounded query results from that index. It never receives the database or direct access to an indexer.
 
+V2 uses the provider-neutral `model-config` or `model-config-file` contract from V1. Indexer processes do not receive that configuration or its credentials.
+
 V2 adds these action inputs:
 
 | Input | Default | Meaning |
@@ -37,7 +39,7 @@ The action does not execute files from the archive. The OpenCode and Pi containe
 
 ## Indexer adapters
 
-The action installs only the selected indexer. Installation and indexing run with an environment allowlist. GitHub tokens, OpenRouter keys, action cache tokens, and ambient CI credentials are absent from indexer child environments.
+The action installs only the selected indexer. Installation and indexing run with an environment allowlist. Forge credentials, model-provider credentials, action cache tokens, and ambient CI credentials are absent from indexer child environments.
 
 ### CodeGraphContext
 

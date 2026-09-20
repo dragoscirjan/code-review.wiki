@@ -4,11 +4,13 @@ V2 adds CGC and GitNexus indexing with database caching. See [[Low-level design 
 
 ## Status
 
-Draft. This design covers a GitHub Action that reviews pull requests through Pi or OpenCode. The selected backend may use a free local model or a model available through OpenRouter.
+Draft. This design covers a GitHub Action that reviews pull requests through Pi or OpenCode. The selected backend may use a local model, a hosted provider, or an external compatible endpoint.
 
 ## Current POC implementation
 
-The GitHub-hosted POC selects `opencode` or `pi` through an action input. It uses OpenRouter with `z-ai/glm-5.3-flash` and requires separate GitHub and OpenRouter credentials. The GitHub PAT remains in the action process. The selected backend container receives only the OpenRouter key.
+The GitHub-hosted POC selects `opencode` or `pi` through an action input. Its current implementation uses OpenRouter with `z-ai/glm-5.3-flash`. That provider-specific interface is transitional. The action will replace the `openrouter-api-key` and fixed-model inputs with the provider-neutral model configuration defined below.
+
+The GitHub PAT remains in the action process. The selected backend container receives only the credential for the selected model provider.
 
 Both backends run in the same digest-pinned Node container with no host mounts. The root filesystem is read-only. The container drops Linux capabilities, disallows added privileges, and has process, memory, and CPU limits. OpenCode runs with `--pure` and wildcard-deny permissions. Pi runs through its non-interactive CLI with tools and resource discovery disabled. The product implementation still uses the Pi SDK as required by `FR-021`.
 
@@ -20,7 +22,7 @@ The POC passes the prompt through standard input. It does not place the diff or 
 - The domain layer knows about reviews, diffs, findings, and publication intent. It does not know about action runtimes, Octokit, or forge event payload types.
 - Forge adapters translate provider events and APIs into domain types.
 - Pi and OpenCode implement one review-backend interface.
-- Ollama, LM Studio, llama.cpp, OpenRouter, and external endpoints implement one model-runtime interface.
+- Ollama, LM Studio, llama.cpp, hosted providers, and external endpoints implement one model-runtime interface.
 - Credential providers create authenticated clients without exposing forge secrets to review code or model context.
 - Each backend receives bounded repository context and read-only permissions.
 - The action unloads or stops only model resources it owns.
@@ -33,7 +35,7 @@ The first release is a JavaScript GitHub Action declared in `action.yml`. The ac
 
 The action calls a shared application service. A small diagnostic command may call the same service during local development, but the command is not the primary distribution.
 
-A model-runtime adapter may connect to an existing server or manage one for the duration of the action. A self-hosted macOS runner can host Ollama, LM Studio, or llama.cpp. The action may use OpenRouter when the workflow supplies an OpenRouter key and permits remote source processing.
+A model-runtime adapter may connect to an existing server or manage one for the duration of the action. A self-hosted macOS runner can host Ollama, LM Studio, or llama.cpp. The action may use a hosted provider when the model registry supplies its credential and permits remote source processing.
 
 ## Proposed source layout
 
@@ -52,6 +54,8 @@ src/
   config/
     load-config.ts
     schema.ts
+    model-config-schema.ts
+    credential-store.ts
   domain/
     pull-request.ts
     diff.ts
@@ -77,7 +81,7 @@ src/
     ollama-runtime.ts
     lmstudio-runtime.ts
     llamacpp-runtime.ts
-    openrouter-runtime.ts
+    hosted-runtime.ts
     external-runtime.ts
   review/
     review-service.ts
@@ -119,7 +123,7 @@ export type ModelRuntimeName =
   | "ollama"
   | "lmstudio"
   | "llamacpp"
-  | "openrouter"
+  | "hosted"
   | "external";
 
 export interface ModelRuntimeConfig {
@@ -136,12 +140,40 @@ export interface ModelRuntimeConfig {
   cleanupTimeoutMs: number;
 }
 
+export type ModelApi =
+  | "openai-completions"
+  | "openai-responses"
+  | "anthropic-messages";
+
+export interface ModelProviderConfig {
+  id: string;
+  api: ModelApi;
+  baseUrl: string;
+  credentialId?: string;
+  headers: Record<string, string>;
+}
+
+export interface ModelDefinition {
+  provider: string;
+  modelId: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  temperature?: number;
+}
+
+export interface ModelConfiguration {
+  selectedModel: string;
+  providers: Record<string, ModelProviderConfig>;
+  models: Record<string, ModelDefinition>;
+}
+
 export interface ModelConnection {
   providerId: string;
   modelId: string;
   baseUrl: string;
-  api: "openai-completions";
-  apiKeyEnvironmentVariable?: string;
+  api: ModelApi;
+  credentialId?: string;
+  headers: Record<string, string>;
 }
 
 export interface RuntimeLease {
@@ -306,16 +338,27 @@ forge:
   auth: app
 backend:
   name: pi
-modelRuntime:
-  name: ollama
-  lifecycle: auto
-  model: qwen-coder
-  baseUrl: http://127.0.0.1:11434
-  allowDownload: false
-  readinessTimeoutMs: 30000
-  loadTimeoutMs: 120000
-  cleanupTimeoutMs: 15000
-  allowRemote: false
+model:
+  selectedModel: review
+  providers:
+    local:
+      api: openai-completions
+      baseUrl: http://127.0.0.1:11434/v1
+      auth:
+        type: none
+      runtime:
+        name: ollama
+        lifecycle: auto
+        allowDownload: false
+        readinessTimeoutMs: 30000
+        loadTimeoutMs: 120000
+        cleanupTimeoutMs: 15000
+  models:
+    review:
+      provider: local
+      modelId: qwen-coder
+      contextWindow: 131072
+      maxOutputTokens: 8192
 review:
   prompt: "Focus on correctness, security, and missing tests."
   inlineComments: true
@@ -335,6 +378,49 @@ Secrets are never valid in this file.
 
 The action reads repository configuration from the trusted base revision, not from the pull request working tree. Runtime executable paths, model file paths, download permission, bind addresses, ports, and lifecycle policy may come only from trusted action inputs or runner configuration.
 
+### Provider and model configuration
+
+The action accepts a versioned provider and model registry instead of provider-specific action inputs. `model-config` contains the JSON document. `model-config-file` points to a file created by a trusted earlier step under the runner temporary directory. The inputs are mutually exclusive.
+
+A complete configuration may come from one protected secret:
+
+```json
+{
+  "version": 1,
+  "selectedModel": "review",
+  "providers": {
+    "router": {
+      "api": "openai-completions",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "auth": {
+        "type": "bearer",
+        "token": "<secret>"
+      },
+      "headers": {
+        "HTTP-Referer": "https://github.com/example/repository"
+      }
+    }
+  },
+  "models": {
+    "review": {
+      "provider": "router",
+      "modelId": "z-ai/glm-5.3-flash",
+      "contextWindow": 131072,
+      "maxOutputTokens": 8192,
+      "temperature": 0.1
+    }
+  }
+}
+```
+
+The same schema supports Ollama, LM Studio, llama.cpp, OpenRouter, and external endpoints. A provider may define `runtime` settings when the action manages a local server. Hosted and existing endpoints omit that block.
+
+The `auth` object accepts `none`, an inline bearer token inside a protected configuration, or an environment reference. Environment references must start with `MODEL_PROVIDER_`. The loader rejects references to `GITHUB_TOKEN`, `ACTIONS_*`, and other ambient variables. A trusted credential-broker step may write `model-config-file` after exchanging GitHub's OIDC token for a short-lived provider credential.
+
+The schema does not accept backend-native Pi or OpenCode configuration. It has no fields for plugins, tools, commands, executable paths, arbitrary environment forwarding, or checkout-relative files. The validator rejects unknown fields. It also bounds the document size, provider and model counts, header counts, token limits, and string lengths. Remote base URLs require HTTPS. Loopback endpoints may use HTTP.
+
+After parsing, the loader removes inline secrets from the typed configuration and stores them in an in-memory credential store. `credentialId` links a provider to its secret. The selected runtime and backend receive only that credential. The action redacts every loaded credential value from errors and child output.
+
 Configuration precedence, from lowest to highest:
 
 1. Built-in defaults.
@@ -346,16 +432,13 @@ Configuration precedence, from lowest to highest:
 `action.yml` documents at least these inputs:
 
 - `backend`, with `pi` and `opencode` as valid values.
-- `model-runtime`, with `ollama`, `lmstudio`, `llamacpp`, `openrouter`, and `external` as valid values.
-- `model`, using the identifier accepted by the selected runtime.
-- `model-path`, for runtimes such as llama.cpp that load a local file.
-- `model-base-url`, for an existing server or endpoint override.
-- `runtime-lifecycle`, with `external`, `auto`, and `managed` as valid values.
-- `allow-model-download`, which defaults to `false`.
-- Runtime readiness, load, and cleanup timeouts.
+- `model-config`, containing the versioned provider and model registry.
+- `model-config-file`, pointing to the same schema in a protected temporary file.
 - `prompt`, containing optional multiline review guidance.
 - Authentication inputs for a personal access token or GitHub App.
 - Publication controls such as inline comments and comment limits.
+
+The action does not define `openrouter-api-key` or another provider-specific credential input. Runtime lifecycle and model settings belong to the provider and model registry.
 
 The loader returns one typed configuration object. Domain services do not read `process.env` or action inputs directly.
 
@@ -482,9 +565,9 @@ The first llama.cpp implementation uses one model per `llama-server` process.
 
 Router mode, dynamic model loading, and model presets are later additions. They require separate contract tests because their ownership rules differ from one-model-per-process mode.
 
-### OpenRouter
+### Hosted providers
 
-`OpenRouterRuntime` manages no local process. It validates the configured endpoint, model identifier, remote-use policy, and required credential. It returns an OpenAI-compatible connection for the selected model. Cleanup is a no-op.
+`HostedRuntime` manages no local process. It reads the selected provider and model definitions from `ModelConfiguration`, validates the endpoint and remote-use policy, and resolves the provider's credential ID through the in-memory store. It returns a connection for the configured API. OpenRouter is one supported registry configuration rather than a separate action interface. Cleanup is a no-op.
 
 ### External OpenAI-compatible server
 
@@ -501,6 +584,8 @@ Router mode, dynamic model loading, and model presets are later additions. They 
 3. The optional `prompt` action input.
 4. Pull request metadata and the bounded diff as untrusted data.
 
+The default review criteria require each finding to propose the smallest practical fix. The model includes a patch or code example when the supplied context is sufficient. Otherwise it describes the exact change needed.
+
 The custom prompt may change review focus, severity guidance, or requested checks. It cannot enable write tools, allow code execution, expose secrets, change publication ownership, or remove schema validation. The prompt contains no forge credentials, model keys, or raw CI environment.
 
 ### Pi
@@ -509,13 +594,15 @@ The custom prompt may change review focus, severity guidance, or requested check
 
 The current containerized POC uses Pi's non-interactive JSON mode instead of the SDK. It disables all tools, extensions, skills, prompt templates, context files, and session persistence. This exception keeps the POC package installation and execution isolated inside the review container. The first product release must replace this CLI adapter with the SDK implementation above.
 
-The action writes a temporary Pi model configuration under the runner temporary directory. It maps `ModelConnection.baseUrl` to an `openai-completions` provider and registers `ModelConnection.modelId`. Keyless local servers receive a non-secret placeholder only when Pi requires one. OpenRouter credentials stay in an in-memory credential store. The action creates Pi's `ModelRuntime` with the temporary model path and does not edit the runner user's Pi files.
+The action writes a temporary Pi model configuration under the runner temporary directory. It translates `ModelConnection.api`, `baseUrl`, `headers`, and `modelId` into Pi's provider and model format. Keyless local servers receive a non-secret placeholder only when Pi requires one. Provider credentials stay in the in-memory credential store. The action creates Pi's `ModelRuntime` with the temporary model path and does not edit the runner user's Pi files.
 
 The Pi resource loader must not treat checkout files as trusted system instructions. The action supplies its own prompt and resource configuration.
 
 ### OpenCode
 
-`OpenCodeBackend` creates a temporary OpenCode configuration. It registers an `@ai-sdk/openai-compatible` provider with `ModelConnection.baseUrl` and `ModelConnection.modelId`. The action points OpenCode at the trusted configuration through `OPENCODE_CONFIG` or `OPENCODE_CONFIG_DIR` and selects the resulting `provider/model` identifier.
+`OpenCodeBackend` creates a temporary OpenCode configuration. It translates the selected `ModelConnection` into the matching OpenCode provider settings and model identifier. The action points OpenCode at the trusted configuration through `OPENCODE_CONFIG` or `OPENCODE_CONFIG_DIR`.
+
+Neither backend receives the original registry document. The action generates the smallest configuration needed for the selected provider and model. It passes only the selected credential into the backend process or container.
 
 The backend starts a non-interactive `opencode run` process with JSON output. It passes arguments as an array rather than building a shell command. OpenCode permissions deny edits and shell execution. The backend does not use auto-approval flags.
 
@@ -626,26 +713,35 @@ The repository publishes a versioned GitHub Action. A workflow should:
 2. Request only read access to contents and write access needed for the selected publication mode.
 3. Select the dedicated self-hosted runner label.
 4. Check out base and head history without executing repository hooks.
-5. Invoke the action with review backend, model runtime, model, lifecycle, prompt, authentication, and publication inputs.
+5. Invoke the action with the review backend, provider and model configuration, prompt, forge authentication, and publication inputs.
 6. Let the action reuse or manage the configured model server.
 7. Run the action's post step so owned resources are cleaned up.
 8. Clean the workspace after the action exits.
 
-Local Ollama example:
+A workflow may supply one protected registry document:
 
 ```yaml
 - uses: dragoscirjan/code-review@v1
   with:
     backend: pi
-    model-runtime: ollama
-    model: qwen-coder
-    runtime-lifecycle: auto
-    allow-model-download: false
+    model-config: ${{ secrets.CODE_REVIEW_MODEL_CONFIG }}
     prompt: |
       Focus on correctness, security, and missing tests.
 ```
 
-OpenRouter uses `model-runtime: openrouter`, an OpenRouter model identifier, and `OPENROUTER_API_KEY` from workflow secrets.
+A workflow that uses OIDC or an external secret manager may generate a file instead:
+
+```yaml
+- id: model-credentials
+  uses: example/model-credential-broker@<immutable-sha>
+
+- uses: dragoscirjan/code-review@v1
+  with:
+    backend: pi
+    model-config-file: ${{ steps.model-credentials.outputs.config-file }}
+```
+
+The reusable workflow option keeps credential wiring in one trusted repository. Calling repositories can use `secrets: inherit` and do not need provider-specific secret names. GitHub Models may use the workflow token when the workflow grants `models: read`. A self-hosted runner may use a keyless loopback endpoint or short-lived workload identity.
 
 The workflow file must live on the trusted base branch. Public fork reviews remain disabled until the project defines stronger runner isolation.
 
@@ -665,7 +761,9 @@ Forgejo and Gitea adapters translate event payloads, authentication, and comment
 - Result schema parsing.
 - Finding validation, filtering, sorting, deduplication, and limits.
 - Managed marker parsing and ownership checks.
-- Configuration precedence and secret-field rejection.
+- Configuration precedence and rejection of secrets in repository configuration.
+- Provider and model schema validation, unknown-field rejection, and size limits.
+- Credential extraction, environment-name restrictions, and redaction.
 - Runtime lifecycle state and ownership transitions.
 - Cleanup ordering and primary-error preservation.
 
@@ -680,17 +778,19 @@ Forgejo and Gitea adapters translate event payloads, authentication, and comment
 - Ollama probe, serve, optional pull, preload, unload, and owned-process shutdown.
 - LM Studio probe, server start, model list, load, unload, and owned-server stop.
 - llama.cpp process arguments, 503 loading response, 200 readiness response, model alias, and shutdown.
-- OpenRouter and external endpoint validation with no local lifecycle calls.
+- Hosted and external endpoint validation with no local lifecycle calls.
+- Translation of one `ModelConnection` into Pi and OpenCode configuration.
 
 ### Integration tests
 
 - Review flow with a temporary Git repository and deterministic fake reviewer.
 - POC smoke tests that run OpenCode and Pi through OpenRouter with `z-ai/glm-5.3-flash`.
 - Pi SDK and OpenCode non-interactive runs with controlled model responses for the first product release.
-- Action input parsing for backend, runtime, model, endpoint, lifecycle, prompt, authentication, and publication settings.
+- Action input parsing for backend, `model-config`, `model-config-file`, prompt, forge authentication, and publication settings.
 - Runtime manager flows with fake executables and HTTP servers.
 - Cleanup after successful review, review failure, startup failure, and cancellation when the action runtime runs its post step.
 - Pi and OpenCode configuration generated from the same `ModelConnection`.
+- Inline secret, environment reference, keyless endpoint, and broker-generated file flows.
 - Personal token and GitHub App flows against mocked GitHub HTTP endpoints.
 - End-to-end publication against a dedicated private test repository as an opt-in job.
 
