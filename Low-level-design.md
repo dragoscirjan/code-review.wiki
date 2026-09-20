@@ -1,5 +1,7 @@
 # Low-level design
 
+V2 adds CGC and GitNexus indexing with database caching. See [[Low-level design V2|Low-level-design-v2]].
+
 ## Status
 
 Draft. This design covers a GitHub Action that reviews pull requests through Pi or OpenCode. The selected backend may use a free local model or a model available through OpenRouter.
