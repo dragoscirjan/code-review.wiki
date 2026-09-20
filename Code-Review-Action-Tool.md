@@ -1,5 +1,7 @@
 # Code review action tool
 
+> The approved [provider-neutral existing-endpoint milestone](Provider-neutral-model-configuration) supersedes this page's fixed OpenRouter POC profile. It replaces provider-specific inputs with `model-config` and separate `model-credentials`; broader first-release goals below remain planned.
+
 ## Status
 
 Draft. This page defines the product requirements for the first usable release and the planned forge-neutral extension points.

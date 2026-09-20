@@ -10,7 +10,7 @@ This document changes the code-context collection described in [[Low-level desig
 
 V1 sends a bounded pull request diff to Pi or OpenCode. V2 may also build a code index for the exact base revision. The model receives bounded query results from that index. It never receives the database or direct access to an indexer.
 
-V2 uses the provider-neutral `model-config` or `model-config-file` contract from V1. Indexer processes do not receive that configuration or its credentials.
+The existing-endpoint milestone uses the [provider-neutral model-config and separate model-credentials contract](Provider-neutral-model-configuration), superseding V1's model registry and model-config-file proposal. Indexer processes do not receive that configuration or its credentials.
 
 V2 adds these action inputs:
 

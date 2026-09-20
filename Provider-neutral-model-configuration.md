@@ -2,11 +2,11 @@
 
 ## Status
 
-Approved implementation target; not released yet. This page supersedes the fixed OpenRouter POC profile and the earlier inline-auth/model-registry proposal for the existing-endpoint milestone. The release README is authoritative for supported inputs.
+Approved implementation target tracked by [issue #12](https://github.com/dragoscirjan/code-review/issues/12); not released yet. This page supersedes the fixed OpenRouter POC profile and the earlier inline-auth/model-registry proposal for the existing-endpoint milestone. The release README is authoritative for supported inputs.
 
 ## Contract
 
-Replace `openrouter-api-key` and `model` with required non-secret `model-config` JSON and optional secret `model-credentials` JSON. One invocation selects one provider/model. A workflow matrix can select different configurations. Do not accept raw Pi/OpenCode configuration, arbitrary headers, executable commands, arbitrary environment references or repository-relative credential files.
+Replace `openrouter-api-key` and `model` with required non-secret `model-config` JSON and optional secret `model-credentials` JSON. One invocation selects one provider/model. A workflow matrix can select different configurations. `model-config-file` is deferred; this milestone accepts inline JSON or a trusted repository variable. The JSON documents are limited to 32,000 bytes each; at most 16 credentials, with tokens limited to 8,192 printable non-whitespace ASCII characters. Unknown fields fail closed. Do not accept raw Pi/OpenCode configuration, arbitrary headers, executable commands, arbitrary environment references or repository-relative credential files.
 
 Example `model-config`:
 
@@ -29,7 +29,7 @@ Example `model-config`:
 
 `network: remote` explicitly authorizes transmission of review source to the configured remote endpoint and requires HTTPS. `network: private` explicitly permits an existing private-network model endpoint, including HTTP, and requires a private address. DNS/address checks are preflight checks, not an egress firewall. Public/private address classification must fail closed for unsupported or reserved addresses. Container loopback does not mean the runner host.
 
-Supported API/auth combinations: OpenAI Chat Completions and Responses with bearer credentials or no credential; Anthropic Messages with `api-key` credentials. `api-key` means Anthropic's x-api-key authentication, not an arbitrary configurable header. OAuth login/refresh, cloud identity, Google/Azure-specific APIs, arbitrary provider-native options and managed runtime lifecycle are unsupported in this milestone.
+Supported API/auth combinations: OpenAI Chat Completions and Responses with bearer credentials or no credential; Anthropic Messages with `api-key` credentials. `api-key` means Anthropic's x-api-key authentication, not an arbitrary configurable header. Tokens containing `sk-ant-oat` are rejected because Pi would reinterpret them as OAuth. Anthropic baseUrl excludes `/v1`; translation accounts for the different SDK conventions. Keyless OpenAI-compatible endpoints must tolerate a non-secret placeholder Authorization key required by some harnesses/SDKs. OAuth login/refresh, cloud identity, Google/Azure-specific APIs, arbitrary provider-native options and managed runtime lifecycle are unsupported in this milestone.
 
 The separate GitHub Actions secret `REVIEW_MODEL_CREDENTIALS` contains:
 
@@ -38,6 +38,48 @@ The separate GitHub Actions secret `REVIEW_MODEL_CREDENTIALS` contains:
 ```
 
 Pass it as `model-credentials: ${{ secrets.REVIEW_MODEL_CREDENTIALS }}`. Keep `GH_TOKEN` separately for publication. The existing OpenRouter key can be reused; it is only its storage/wiring that changes. Never commit this credential JSON. For a keyless local server omit `provider.credential` and `model-credentials`.
+
+## OpenRouter workflow migration
+
+Create `REVIEW_MODEL_CREDENTIALS` under **Settings → Secrets and variables → Actions**, using the secret JSON above with your real existing OpenRouter key. Keep `GH_TOKEN`. Remove the old `openrouter-api-key` and `model` inputs. Do not remove your old secret until other workflows no longer use it.
+
+Use an immutable trusted commit containing the implementation (the milestone is not released yet):
+
+```yaml
+name: Code review
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions: {}
+jobs:
+  review:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: dragoscirjan/code-review@REPLACE_WITH_REVIEWED_COMMIT_SHA
+        with:
+          github-token: ${{ secrets.GH_TOKEN }}
+          backend: pi # or opencode
+          model-config: |
+            {
+              "version": 1,
+              "provider": {
+                "api": "openai-completions",
+                "baseUrl": "https://openrouter.ai/api/v1",
+                "network": "remote",
+                "credential": "review-provider"
+              },
+              "model": {
+                "id": "z-ai/glm-5.3-flash",
+                "contextWindow": 131072,
+                "maxOutputTokens": 8192
+              }
+            }
+          model-credentials: ${{ secrets.REVIEW_MODEL_CREDENTIALS }}
+```
+
+Do not add a PR checkout or execute PR code. Do not change the action pin to an untrusted PR revision. Update action revision and inputs together: these inputs are incompatible with older action commits. The project workflow remains pinned to its older trusted revision until a reviewed implementation commit is published.
 
 ## Harness translation
 

@@ -1,5 +1,7 @@
 # Low-level design
 
+> For the existing-endpoint milestone, [Provider-neutral model configuration](Provider-neutral-model-configuration) supersedes the fixed OpenRouter POC and the registry/inline-auth/model-config-file proposals here. Runtime management, inline findings and the broader adapter architecture remain future work.
+
 V2 adds CGC and GitNexus indexing with database caching. See [[Low-level design V2|Low-level-design-v2]].
 
 ## Status
