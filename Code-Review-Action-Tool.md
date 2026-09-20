@@ -4,6 +4,14 @@
 
 Draft. This page defines the product requirements for the first usable release and the planned forge-neutral extension points.
 
+## Current POC profile
+
+The GitHub-hosted POC supports OpenCode and Pi. Both backends use OpenRouter with `z-ai/glm-5.3-flash`. The workflow supplies `GH_TOKEN` for GitHub publication and `OPENROUTER_API_KEY` for the selected review backend.
+
+Each backend runs without tools in a digest-pinned, mount-free container. OpenCode uses its non-interactive JSON interface. Pi uses its non-interactive JSON interface for this containerized POC. `FR-021` still requires the Pi SDK for the first product release.
+
+The POC publishes one managed comment per backend. Its heading has the form `Code Review (model via backend)`. A backend-specific hidden marker prevents the OpenCode and Pi runs from overwriting each other.
+
 ## Product summary
 
 `code-review` is a GitHub Action that reviews pull requests. It reads a bounded set of repository data, runs Pi or OpenCode with a configured model, validates the response, and publishes a managed review.

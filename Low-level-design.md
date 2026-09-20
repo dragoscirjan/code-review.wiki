@@ -4,6 +4,14 @@
 
 Draft. This design covers a GitHub Action that reviews pull requests through Pi or OpenCode. The selected backend may use a free local model or a model available through OpenRouter.
 
+## Current POC implementation
+
+The GitHub-hosted POC selects `opencode` or `pi` through an action input. It uses OpenRouter with `z-ai/glm-5.3-flash` and requires separate GitHub and OpenRouter credentials. The GitHub PAT remains in the action process. The selected backend container receives only the OpenRouter key.
+
+Both backends run in the same digest-pinned Node container with no host mounts. The root filesystem is read-only. The container drops Linux capabilities, disallows added privileges, and has process, memory, and CPU limits. OpenCode runs with `--pure` and wildcard-deny permissions. Pi runs through its non-interactive CLI with tools and resource discovery disabled. The product implementation still uses the Pi SDK as required by `FR-021`.
+
+The POC passes the prompt through standard input. It does not place the diff or credential in process arguments. OpenCode and Pi have separate managed-comment markers, so a workflow matrix can publish and update one comment from each backend.
+
 ## Design principles
 
 - The GitHub Action is the main product entry point.
@@ -497,6 +505,8 @@ The custom prompt may change review focus, severity guidance, or requested check
 
 `PiBackend` creates an ephemeral Pi SDK session for one review. The session uses only read-only tools such as `read`, `grep`, `find`, and `ls`. It excludes edit, write, and shell tools.
 
+The current containerized POC uses Pi's non-interactive JSON mode instead of the SDK. It disables all tools, extensions, skills, prompt templates, context files, and session persistence. This exception keeps the POC package installation and execution isolated inside the review container. The first product release must replace this CLI adapter with the SDK implementation above.
+
 The action writes a temporary Pi model configuration under the runner temporary directory. It maps `ModelConnection.baseUrl` to an `openai-completions` provider and registers `ModelConnection.modelId`. Keyless local servers receive a non-secret placeholder only when Pi requires one. OpenRouter credentials stay in an in-memory credential store. The action creates Pi's `ModelRuntime` with the temporary model path and does not edit the runner user's Pi files.
 
 The Pi resource loader must not treat checkout files as trusted system instructions. The action supplies its own prompt and resource configuration.
@@ -673,7 +683,8 @@ Forgejo and Gitea adapters translate event payloads, authentication, and comment
 ### Integration tests
 
 - Review flow with a temporary Git repository and deterministic fake reviewer.
-- Pi SDK and OpenCode non-interactive runs with controlled model responses.
+- POC smoke tests that run OpenCode and Pi through OpenRouter with `z-ai/glm-5.3-flash`.
+- Pi SDK and OpenCode non-interactive runs with controlled model responses for the first product release.
 - Action input parsing for backend, runtime, model, endpoint, lifecycle, prompt, authentication, and publication settings.
 - Runtime manager flows with fake executables and HTTP servers.
 - Cleanup after successful review, review failure, startup failure, and cancellation when the action runtime runs its post step.
