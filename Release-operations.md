@@ -144,7 +144,7 @@ gh release view v1.0.0 --repo dragoscirjan/code-review \
   --json tagName,isDraft,isPrerelease,publishedAt,targetCommitish,url
 ```
 
-Both refs must point directly to the validated `main` commit. The GitHub Release must be published, stable, and associated with the immutable full-version tag.
+The immutable full-version tag must always point directly to the validated `main` commit. The GitHub Release must be published, stable, and associated with that tag. Immediately after publication, `vMAJOR` must point to the same commit; if a later same-major release has since shipped, it must instead point to that latest validated stable release.
 
 ## Failure and retry procedure
 
@@ -186,5 +186,5 @@ If a release may have exposed credentials or shipped a security defect, follow t
 - [ ] Preflight version and SHA are expected.
 - [ ] Environment approval followed the required-reviewer process.
 - [ ] Workflow completed successfully, or a failed run was reconciled before retry.
-- [ ] Immutable tag, moving major alias, and GitHub Release target the same SHA.
+- [ ] Immutable tag and GitHub Release target the released SHA; the major alias targets the latest stable release in that major line.
 - [ ] Run URL, version, and target SHA are recorded in the release issue.
