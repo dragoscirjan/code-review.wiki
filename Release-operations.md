@@ -69,7 +69,7 @@ Operators do not select `patch`, `minor`, `major`, or a full version. Preflight 
 | A commit whose subject is not a Conventional Commit      | No increment (patch floor) |
 | No existing stable release                               | Exactly `v1.0.0`   |
 
-Non-conventional commit subjects — for example quick administrative workflow edits merged through the forge UI — contribute no increment and cannot raise one, so a hidden breaking change can never be downgraded by their presence. The plan records their count as `nonConventionalCommits`, which the operator reviews before dispatching the publish job. An uninterpretable `BREAKING CHANGE` footer (control characters, empty value) still fails closed: an intended major bump must never be silently downgraded.
+Non-conventional commit subjects — for example quick administrative workflow edits merged through the forge UI — contribute no increment through their subject. Breaking change signals are honored regardless of the subject: a valid trailing `BREAKING CHANGE:` footer still selects Major, and an uninterpretable footer (control characters, empty value) fails closed, so an intended major bump is never silently downgraded. The plan records the non-conventional count as `nonConventionalCommits`, which the operator reviews before dispatching the publish job.
 
 Only contiguous trailing footer paragraphs are interpreted as footers. A marker shown as ordinary body text does not create a major release; later sign-off or co-author trailer paragraphs do not hide a valid breaking footer. Merge commits are excluded, while their non-merge branch commits remain in the range.
 
