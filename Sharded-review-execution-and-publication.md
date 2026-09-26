@@ -72,6 +72,12 @@ When progressive publication is enabled for a sharded run, per-file inline comme
 
 Publication of provisional comments never bypasses existing checks: each body passes the host secrets scan before any write, and findings were already validated against the authoritative diff.
 
+## Publication cap defaults and operator pitfalls
+
+Per-file inline publication is enabled by default: `max-inline-comments` defaults to `10` (GitHub limit is `0` through `10`), and `0` is the explicit summary-only opt-out. The managed summary's analysis report always shows the effective cap (`Inline comment cap: N`), so a `0` misconfiguration is visible in the published artifact itself, not only in the job log.
+
+Operator note on re-runs: GitHub re-runs of an old workflow run reuse the workflow definition (and its action inputs) from the original triggering event. Editing action inputs on `main` therefore only affects freshly triggered runs (a new push, close/reopen, or a new PR event), never re-runs of an older run object. An undeclared `with:` key (for example a misspelled input name) is silently dropped by the runner; the effective inputs are always visible in the job log's `with:` block of the run that actually executed.
+
 ## Security boundaries
 
 - The progress channel and heartbeat content are fixed status wording plus numbers; they cannot carry untrusted PR content or secrets.
